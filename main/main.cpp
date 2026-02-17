@@ -75,6 +75,9 @@
 #include "servers/movie_writer/movie_writer.h"
 #include "servers/register_server_types.h"
 #include "servers/rendering/rendering_server_default.h"
+#include "servers/rendering/shader_compiler.h" // [AGENT_TOOLKIT]
+#include "servers/rendering/shader_language.h" // [AGENT_TOOLKIT]
+#include "servers/rendering/shader_types.h" // [AGENT_TOOLKIT]
 #include "servers/text/text_server.h"
 #include "servers/text/text_server_dummy.h"
 
@@ -285,6 +288,9 @@ static bool dump_extension_api = false;
 static bool include_docs_in_extension_api_dump = false;
 static bool validate_extension_api = false;
 static String validate_extension_api_file;
+// [AGENT_TOOLKIT] Shader validation CLI flag.
+static bool validate_shader = false;
+static String validate_shader_path;
 #endif
 bool profile_gpu = false;
 
@@ -714,6 +720,8 @@ void Main::print_help(const char *p_binary) {
 	print_help_option("--dump-extension-api-with-docs", "Generate JSON dump of the Godot API like the previous option, but including documentation.\n", CLI_OPTION_AVAILABILITY_EDITOR);
 	print_help_option("--validate-extension-api <path>", "Validate an extension API file dumped (with one of the two previous options) from a previous version of the engine to ensure API compatibility.\n", CLI_OPTION_AVAILABILITY_EDITOR);
 	print_help_option("", "If incompatibilities or errors are detected, the exit code will be non-zero.\n");
+	// [AGENT_TOOLKIT] Shader validation CLI flag.
+	print_help_option("--validate-shader <path>", "Validate a .gdshader file and output results as JSON. Exit code is 0 if valid, 1 if errors found.\n", CLI_OPTION_AVAILABILITY_EDITOR);
 	print_help_option("--benchmark", "Benchmark the run time and print it to console.\n", CLI_OPTION_AVAILABILITY_EDITOR);
 	print_help_option("--benchmark-file <path>", "Benchmark the run time and save it to a given file in JSON format. The path should be absolute.\n", CLI_OPTION_AVAILABILITY_EDITOR);
 #endif // TOOLS_ENABLED
@@ -1617,6 +1625,20 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 				N = N->next();
 			} else {
 				OS::get_singleton()->print("Missing file to load argument after --validate-extension-api, aborting.");
+				goto error;
+			}
+		// [AGENT_TOOLKIT] Shader validation CLI flag.
+		} else if (arg == "--validate-shader") {
+			editor = true;
+			cmdline_tool = true;
+			validate_shader = true;
+			main_args.push_back(arg);
+
+			if (N) {
+				validate_shader_path = N->get();
+				N = N->next();
+			} else {
+				OS::get_singleton()->print("Missing shader path argument after --validate-shader, aborting.\n");
 				goto error;
 			}
 		} else if (arg == "--import") {
@@ -4171,6 +4193,58 @@ int Main::start() {
 			Engine::get_singleton()->set_editor_hint(true); // "extension_api.json" should always contains editor singletons.
 			bool valid = GDExtensionAPIDump::validate_extension_json_file(validate_extension_api_file) == OK;
 			return valid ? EXIT_SUCCESS : EXIT_FAILURE;
+		}
+
+		// [AGENT_TOOLKIT] Shader validation — parse shader, output JSON.
+		if (validate_shader) {
+			Ref<FileAccess> f = FileAccess::open(validate_shader_path, FileAccess::READ);
+			if (f.is_null()) {
+				print_line("{\"valid\":false,\"error\":\"Cannot open file: " + validate_shader_path.json_escape() + "\",\"line\":-1}");
+				return EXIT_FAILURE;
+			}
+
+			String code = f->get_as_utf8_string();
+			f.unref();
+
+			String mode_string = ShaderLanguage::get_shader_type(code);
+			RS::ShaderMode shader_mode;
+
+			if (mode_string == "canvas_item") {
+				shader_mode = RS::SHADER_CANVAS_ITEM;
+			} else if (mode_string == "particles") {
+				shader_mode = RS::SHADER_PARTICLES;
+			} else if (mode_string == "spatial") {
+				shader_mode = RS::SHADER_SPATIAL;
+			} else if (mode_string == "sky") {
+				shader_mode = RS::SHADER_SKY;
+			} else if (mode_string == "fog") {
+				shader_mode = RS::SHADER_FOG;
+			} else {
+				print_line("{\"valid\":false,\"error\":\"Unknown shader type: " + mode_string.json_escape() + "\",\"line\":1}");
+				return EXIT_FAILURE;
+			}
+
+			// Use ShaderLanguage directly for parsing/validation (no code generation needed).
+			ShaderLanguage parser;
+			ShaderLanguage::ShaderCompileInfo info;
+			info.functions = ShaderTypes::get_singleton()->get_functions(shader_mode);
+			info.render_modes = ShaderTypes::get_singleton()->get_modes(shader_mode);
+			info.stencil_modes = ShaderTypes::get_singleton()->get_stencil_modes(shader_mode);
+			info.shader_types = ShaderTypes::get_singleton()->get_types();
+
+			Error err = parser.compile(code, info);
+
+			if (err != OK) {
+				String error_text = parser.get_error_text();
+				int error_line = parser.get_error_line();
+				print_line("{\"valid\":false,\"error\":\"" + error_text.json_escape() + "\",\"line\":" + itos(error_line) + ",\"file\":\"" + validate_shader_path.json_escape() + "\"}");
+				OS::get_singleton()->set_exit_code(EXIT_FAILURE);
+				return EXIT_FAILURE;
+			}
+
+			print_line("{\"valid\":true}");
+			OS::get_singleton()->set_exit_code(EXIT_SUCCESS);
+			return EXIT_SUCCESS;
 		}
 	}
 

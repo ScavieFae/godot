@@ -131,6 +131,10 @@ private:
 public:
 	Error compile(RS::ShaderMode p_mode, const String &p_code, IdentifierActions *p_actions, const String &p_path, GeneratedCode &r_gen_code);
 
+	// [AGENT_TOOLKIT] Expose parser error state for structured output.
+	String get_error_text() { return parser.get_error_text(); }
+	int get_error_line() { return parser.get_error_line(); }
+
 	void initialize(DefaultIdentifierActions p_actions);
 	ShaderCompiler();
 };
